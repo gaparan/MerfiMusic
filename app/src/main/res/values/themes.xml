@@ -9,7 +9,7 @@
         <item name="android:colorControlNormal">#FFD7E4F8</item>
         <item name="android:textColorHighlight">#40B8D4FF</item>
         <item name="android:windowBackground">#FF000000</item>
-        <item name="android:windowFullscreen">true</item>
+        <item name="android:windowFullscreen">false</item>
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:colorEdgeEffect">#FFB8D4FF</item>
     </style>

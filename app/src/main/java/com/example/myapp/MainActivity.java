@@ -111,11 +111,17 @@ public class MainActivity extends Activity {
 
     private LinearLayout bottomDock;
     private FrameLayout.LayoutParams bottomDockLp;
-    private TextView btnPlayPause;
     private TextView nowTitle;
-    private ProgressView progressView;
     private TextView timeLabel;
 
+    private FrameLayout navOverlay;
+    private LinearLayout navControls;
+    private FrameLayout.LayoutParams navControlsLp;
+    private ImageView btnPrev;
+    private ImageView btnPlayPause;
+    private ImageView btnNext;
+
+    private ImageView btnList;
     private ImageView btnSettings;
     private LinearLayout settingsPanel;
     private TextView settingsVersion;
@@ -248,10 +254,113 @@ public class MainActivity extends Activity {
         root.addView(visView, new FrameLayout.LayoutParams(MATCH, MATCH));
 
         buildLyricsStage();
+        buildNavControls();
         buildTopBar();
         buildResultsDrawer();
         buildBottomDock();
         buildSettingsPanel();
+    }
+
+    private GradientDrawable navButtonBg(boolean primary) {
+        GradientDrawable d = new GradientDrawable();
+        d.setShape(GradientDrawable.OVAL);
+        d.setColor(primary ? 0x4DFFFFFF : 0x26FFFFFF);
+        d.setStroke(Math.max(1, dp(1)), primary ? 0x66FFFFFF : 0x3DFFFFFF);
+        return d;
+    }
+
+    private void buildNavControls() {
+        navOverlay = new FrameLayout(this);
+        navOverlay.setClickable(false);
+        navOverlay.setFocusable(false);
+
+        navControls = new LinearLayout(this);
+        navControls.setOrientation(LinearLayout.HORIZONTAL);
+        navControls.setGravity(Gravity.CENTER);
+        navControls.setClickable(false);
+
+        btnPrev = new ImageView(this);
+        btnPrev.setImageResource(R.drawable.ic_prev);
+        btnPrev.setColorFilter(0xFFFFFFFF);
+        btnPrev.setBackground(navButtonBg(false));
+        btnPrev.setPadding(dp(8), dp(8), dp(8), dp(8));
+        btnPrev.setContentDescription("Предыдущий трек");
+        LinearLayout.LayoutParams prevLp = new LinearLayout.LayoutParams(dp(32), dp(32));
+        prevLp.leftMargin = dp(2);
+        prevLp.rightMargin = dp(2);
+        navControls.addView(btnPrev, prevLp);
+        btnPrev.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                skipTrack(-1);
+            }
+        });
+
+        btnPlayPause = new ImageView(this);
+        btnPlayPause.setImageResource(R.drawable.ic_play);
+        btnPlayPause.setColorFilter(0xFFFFFFFF);
+        btnPlayPause.setBackground(navButtonBg(true));
+        btnPlayPause.setPadding(dp(10), dp(10), dp(10), dp(10));
+        btnPlayPause.setContentDescription("Воспроизвести");
+        LinearLayout.LayoutParams playLp = new LinearLayout.LayoutParams(dp(42), dp(42));
+        playLp.leftMargin = dp(2);
+        playLp.rightMargin = dp(2);
+        navControls.addView(btnPlayPause, playLp);
+        btnPlayPause.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                togglePlay();
+            }
+        });
+
+        btnNext = new ImageView(this);
+        btnNext.setImageResource(R.drawable.ic_next);
+        btnNext.setColorFilter(0xFFFFFFFF);
+        btnNext.setBackground(navButtonBg(false));
+        btnNext.setPadding(dp(8), dp(8), dp(8), dp(8));
+        btnNext.setContentDescription("Следующий трек");
+        LinearLayout.LayoutParams nextLp = new LinearLayout.LayoutParams(dp(32), dp(32));
+        nextLp.leftMargin = dp(2);
+        nextLp.rightMargin = dp(2);
+        navControls.addView(btnNext, nextLp);
+        btnNext.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                skipTrack(1);
+            }
+        });
+
+        navControlsLp = new FrameLayout.LayoutParams(WRAP, WRAP, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        navOverlay.addView(navControls, navControlsLp);
+
+        root.addView(navOverlay, new FrameLayout.LayoutParams(MATCH, MATCH));
+
+        root.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            @Override
+            public void onLayoutChange(View v, int left, int top, int right, int bottom,
+                                       int oldLeft, int oldTop, int oldRight, int oldBottom) {
+                positionNavControls();
+            }
+        });
+        navControls.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            @Override
+            public void onLayoutChange(View v, int left, int top, int right, int bottom,
+                                       int oldLeft, int oldTop, int oldRight, int oldBottom) {
+                positionNavControls();
+            }
+        });
+    }
+
+    private void positionNavControls() {
+        if (root == null || navControls == null || navControlsLp == null) return;
+        int h = root.getHeight();
+        if (h <= 0) return;
+        int nh = navControls.getHeight();
+        if (nh <= 0) nh = dp(42);
+        int top = Math.max(dp(64), Math.round(h * 0.45f - nh * 0.5f));
+        if (navControlsLp.topMargin == top && navControls.getTranslationY() == 0f) return;
+        navControlsLp.topMargin = top;
+        navControls.setLayoutParams(navControlsLp);
     }
 
     private void buildLyricsStage() {
@@ -351,6 +460,22 @@ public class MainActivity extends Activity {
             @Override
             public void onClick(View v) {
                 doSearch();
+            }
+        });
+
+        btnList = new ImageView(this);
+        btnList.setImageResource(R.drawable.ic_list);
+        btnList.setColorFilter(0xE6EBF4FF);
+        btnList.setPadding(dp(11), dp(11), dp(11), dp(11));
+        btnList.setBackground(glassCircle());
+        btnList.setContentDescription("Список треков");
+        LinearLayout.LayoutParams listLp = new LinearLayout.LayoutParams(dp(42), dp(42));
+        listLp.leftMargin = dp(8);
+        topBar.addView(btnList, listLp);
+        btnList.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                toggleTrackList();
             }
         });
 
@@ -466,31 +591,7 @@ public class MainActivity extends Activity {
         bottomDock.setOrientation(LinearLayout.HORIZONTAL);
         bottomDock.setGravity(Gravity.CENTER_VERTICAL);
         bottomDock.setBackground(glassBox(25f));
-        bottomDock.setPadding(dp(10), 0, dp(14), 0);
-
-        btnPlayPause = new TextView(this);
-        btnPlayPause.setText("▶");
-        btnPlayPause.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-        btnPlayPause.setTextColor(0xFFFFFFFF);
-        btnPlayPause.setGravity(Gravity.CENTER);
-        GradientDrawable pbg = new GradientDrawable();
-        pbg.setShape(GradientDrawable.OVAL);
-        pbg.setColor(0x24FFFFFF);
-        pbg.setStroke(Math.max(1, dp(1)), 0x40FFFFFF);
-        btnPlayPause.setBackground(pbg);
-        bottomDock.addView(btnPlayPause, new LinearLayout.LayoutParams(dp(34), dp(34)));
-        btnPlayPause.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                togglePlay();
-            }
-        });
-
-        LinearLayout nowInfo = new LinearLayout(this);
-        nowInfo.setOrientation(LinearLayout.VERTICAL);
-        LinearLayout.LayoutParams niLp = new LinearLayout.LayoutParams(0, WRAP, 1f);
-        niLp.leftMargin = dp(10);
-        bottomDock.addView(nowInfo, niLp);
+        bottomDock.setPadding(dp(16), 0, dp(16), 0);
 
         nowTitle = new TextView(this);
         nowTitle.setText("Введите название трека в поиске");
@@ -499,26 +600,7 @@ public class MainActivity extends Activity {
         nowTitle.setTextColor(0xFFFFFFFF);
         nowTitle.setSingleLine(true);
         nowTitle.setEllipsize(TextUtils.TruncateAt.END);
-        nowInfo.addView(nowTitle, new LinearLayout.LayoutParams(MATCH, WRAP));
-
-        progressView = new ProgressView(this);
-        LinearLayout.LayoutParams pvLp = new LinearLayout.LayoutParams(MATCH, dp(5));
-        pvLp.topMargin = dp(5);
-        nowInfo.addView(progressView, pvLp);
-        progressView.setOnSeekListener(new ProgressView.OnSeekListener() {
-            @Override
-            public void onSeek(float ratio) {
-                if (player != null && playerPrepared) {
-                    try {
-                        int dur = player.getDuration();
-                        if (dur > 0) {
-                            player.seekTo((int) (ratio * dur));
-                        }
-                    } catch (Exception ignored) {
-                    }
-                }
-            }
-        });
+        bottomDock.addView(nowTitle, new LinearLayout.LayoutParams(0, WRAP, 1f));
 
         timeLabel = new TextView(this);
         timeLabel.setText("0:00");
@@ -995,10 +1077,10 @@ public class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 30) {
             w.setDecorFitsSystemWindows(false);
         }
-        fullscreen = true;
-        w.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
-        hideSystemBars();
-        btnFs.setText("⤡");
+        fullscreen = false;
+        w.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+        showSystemBars();
+        btnFs.setText("⤢");
         applySafeMargins(0, 0);
         root.requestApplyInsets();
     }
@@ -1170,12 +1252,37 @@ public class MainActivity extends Activity {
         resultsDrawer.setVisibility(open ? View.VISIBLE : View.GONE);
     }
 
+    private void toggleTrackList() {
+        hideKeyboard();
+        searchInput.clearFocus();
+        closeSettings();
+        if (resultsDrawer.getVisibility() == View.VISIBLE) {
+            showDrawer(false);
+            return;
+        }
+        if (tracks.isEmpty()) {
+            String q = searchInput.getText().toString().trim();
+            if (q.length() > 0) {
+                doSearch();
+            } else {
+                showDrawer(true);
+                resultsLabel.setText("Выбор треков");
+                resultsList.setVisibility(View.GONE);
+                statusView.setVisibility(View.VISIBLE);
+                statusView.setText("Введите название трека в поиске сверху и нажмите «Найти»");
+            }
+            return;
+        }
+        showDrawer(true);
+    }
+
     private void doSearch() {
         final String q = searchInput.getText().toString().trim();
         if (q.length() == 0) return;
 
         hideKeyboard();
         searchInput.clearFocus();
+        closeSettings();
         showDrawer(true);
         resultsLabel.setText("Поиск...");
         tracks.clear();
@@ -1246,8 +1353,720 @@ public class MainActivity extends Activity {
             JSONObject user = tr.optJSONObject("user");
             t.artist = user != null ? user.optString("name", "Unknown Artist") : "Unknown Artist";
             JSONObject art = tr.optJSONObject("artwork");
+            if (art != null) {
+                String a = art.optString("150x150", "");
+                if (a.length() == 0) a = art.optString("480x480", "");
+                t.artUrl = a;
+            } else {
+                t.artUrl = "";
+            }
+            if (t.id.length() > 0) tracks.add(t);
+        }
 
-...9695 bytes truncated...
+        resultsLabel.setText("Найдено: " + query);
+        adapter.notifyDataSetChanged();
 
-The tool call succeeded but the output was truncated. Full output saved to: /root/.local/share/opencode/tool-output/tool_2c323337d001MvNV6btlPiipOa
-Use the Task tool to have explore agent process this file with Grep and Read (with offset/limit). Do NOT read the full file yourself - delegate to save context.
+        if (tracks.isEmpty()) {
+            resultsList.setVisibility(View.GONE);
+            statusView.setVisibility(View.VISIBLE);
+            statusView.setText("Ничего не найдено. Попробуйте другой запрос.");
+        } else {
+            statusView.setVisibility(View.GONE);
+            resultsList.setVisibility(View.VISIBLE);
+            updateListHeight(tracks.size());
+        }
+    }
+
+    private void updateListHeight(int count) {
+        if (count <= 0) return;
+        int dmH = getResources().getDisplayMetrics().heightPixels;
+        int maxH = (int) (dmH * 0.55f) - dp(40);
+        int h = count * dp(56) + dp(12);
+        if (h > maxH) h = maxH;
+        ViewGroup.LayoutParams lp = resultsList.getLayoutParams();
+        if (lp != null) {
+            lp.height = h;
+            resultsList.setLayoutParams(lp);
+        }
+    }
+
+    private void loadArtwork(final String url, final ImageView view) {
+        Bitmap cached;
+        synchronized (artCache) {
+            cached = artCache.get(url);
+        }
+        if (cached != null) {
+            view.setImageBitmap(cached);
+            return;
+        }
+        exec.execute(new Runnable() {
+            @Override
+            public void run() {
+                Bitmap bmp = null;
+                HttpURLConnection conn = null;
+                try {
+                    conn = openUrl(url, 6000);
+                    if (conn.getResponseCode() == 200) {
+                        InputStream in = conn.getInputStream();
+                        bmp = BitmapFactory.decodeStream(in);
+                        in.close();
+                    }
+                } catch (Throwable ignored) {
+                } finally {
+                    if (conn != null) conn.disconnect();
+                }
+                if (bmp != null) {
+                    synchronized (artCache) {
+                        artCache.put(url, bmp);
+                    }
+                    final Bitmap b = bmp;
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (url.equals(view.getTag())) {
+                                view.setImageBitmap(b);
+                            }
+                        }
+                    });
+                }
+            }
+        });
+    }
+
+    /* ===================== PLAYER ===================== */
+
+    private static String cleanHost(String host) {
+        if (host == null) return "";
+        String h = host.trim();
+        while (h.endsWith("/")) h = h.substring(0, h.length() - 1);
+        return h;
+    }
+
+    private List<String> collectPlayHosts() {
+        List<String> out = new ArrayList<String>();
+        if (resultsHost != null && resultsHost.length() > 0) {
+            out.add(cleanHost(resultsHost));
+        }
+        synchronized (hosts) {
+            for (int i = 0; i < hosts.size(); i++) {
+                String h = cleanHost(hosts.get(i));
+                if (h.length() > 0 && !out.contains(h)) out.add(h);
+            }
+        }
+        return out;
+    }
+
+    private String resolveRedirect(String urlStr) {
+        String current = urlStr;
+        for (int hop = 0; hop < 6; hop++) {
+            HttpURLConnection c = null;
+            try {
+                c = openUrl(current, 6000);
+                c.setInstanceFollowRedirects(false);
+                c.setRequestProperty("Accept", "*/*");
+                int code = c.getResponseCode();
+                if (code >= 300 && code < 400) {
+                    String loc = c.getHeaderField("Location");
+                    if (loc == null || loc.length() == 0) return null;
+                    if (loc.startsWith("http://") || loc.startsWith("https://")) {
+                        current = loc;
+                    } else {
+                        current = new URL(new URL(current), loc).toString();
+                    }
+                } else if (code == 200 || code == 206) {
+                    return current;
+                } else {
+                    return null;
+                }
+            } catch (Throwable t) {
+                return null;
+            } finally {
+                if (c != null) c.disconnect();
+            }
+        }
+        return current;
+    }
+
+    private void playTrack(final Track tr) {
+        currentTitle = tr.title;
+        currentArtist = tr.artist;
+        currentDuration = tr.duration;
+        playingTrack = tr;
+
+        final int token = ++playToken;
+        nowTitle.setText(tr.artist + " — " + tr.title);
+        timeLabel.setText("0:00");
+
+        clearLyrics();
+        lyricCurr.setVisibility(View.VISIBLE);
+        lyricCurr.setText("Поиск текста песни...");
+        fetchLyrics(tr.title, tr.artist, tr.duration);
+
+        playHosts = collectPlayHosts();
+        playHostIndex = 0;
+
+        releasePlayer();
+        setPlayPauseIcon(false);
+        resolveAndPlay(token, tr, 0);
+    }
+
+    private void resolveAndPlay(final int token, final Track tr, final int startIdx) {
+        if (startIdx >= playHosts.size()) {
+            if (token == playToken) {
+                nowTitle.setText("Ошибка воспроизведения трека");
+            }
+            return;
+        }
+        exec.execute(new Runnable() {
+            @Override
+            public void run() {
+                for (int i = startIdx; i < playHosts.size(); i++) {
+                    if (token != playToken) return;
+                    String base = playHosts.get(i);
+                    String stream = base + "/v1/tracks/" + enc(tr.id)
+                            + "/stream?app_name=GlassBassVisualizer";
+                    final String candidate = resolveRedirect(stream);
+                    if (candidate != null) {
+                        final int idx = i;
+                        ui.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (token == playToken) {
+                                    playHostIndex = idx;
+                                    startPlayer(candidate, token, tr, idx);
+                                }
+                            }
+                        });
+                        return;
+                    }
+                }
+                ui.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (token == playToken) {
+                            nowTitle.setText("Ошибка воспроизведения трека");
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    private void startPlayer(String streamUrl, final int token, final Track tr, final int hostIdx) {
+        releasePlayer();
+        visView.setPlaying(false);
+        try {
+            final MediaPlayer mp = new MediaPlayer();
+            player = mp;
+            mp.setAudioStreamType(AudioManager.STREAM_MUSIC);
+            mp.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
+                @Override
+                public void onPrepared(MediaPlayer m) {
+                    if (token != playToken || player != m) return;
+                    playerPrepared = true;
+                    startVisualizer(m);
+                    try {
+                        m.start();
+                    } catch (Exception ignored) {
+                    }
+                    setPlayPauseIcon(true);
+                    visView.setPlaying(true);
+                }
+            });
+            mp.setOnCompletionListener(new MediaPlayer.OnCompletionListener() {
+                @Override
+                public void onCompletion(MediaPlayer m) {
+                    if (player != m) return;
+                    setPlayPauseIcon(false);
+                    visView.setPlaying(false);
+                }
+            });
+            mp.setOnErrorListener(new MediaPlayer.OnErrorListener() {
+                @Override
+                public boolean onError(MediaPlayer m, int what, int extra) {
+                    if (token == playToken && player == m) {
+                        playerPrepared = false;
+                        setPlayPauseIcon(false);
+                        visView.setPlaying(false);
+                        resolveAndPlay(token, tr, hostIdx + 1);
+                    }
+                    return true;
+                }
+            });
+            mp.setDataSource(streamUrl);
+            mp.prepareAsync();
+        } catch (Throwable e) {
+            resolveAndPlay(token, tr, hostIdx + 1);
+        }
+    }
+
+    private void setPlayPauseIcon(boolean playing) {
+        if (btnPlayPause == null) return;
+        btnPlayPause.setImageResource(playing ? R.drawable.ic_pause : R.drawable.ic_play);
+        btnPlayPause.setContentDescription(playing ? "Пауза" : "Воспроизвести");
+    }
+
+    private void skipTrack(int direction) {
+        if (tracks.isEmpty()) return;
+        int size = tracks.size();
+        int idx = -1;
+        if (playingTrack != null) {
+            for (int i = 0; i < size; i++) {
+                Track t = tracks.get(i);
+                if (t.id != null && t.id.equals(playingTrack.id)) {
+                    idx = i;
+                    break;
+                }
+            }
+        }
+        if (idx < 0) idx = selectedTrackPos;
+        if (idx < 0 || idx >= size) return;
+        idx = (idx + direction) % size;
+        if (idx < 0) idx += size;
+        selectedTrackPos = idx;
+        if (adapter != null) adapter.notifyDataSetChanged();
+        showDrawer(false);
+        closeSettings();
+        playTrack(tracks.get(idx));
+    }
+
+    private void togglePlay() {
+        if (player == null || !playerPrepared) {
+            hideKeyboard();
+            searchInput.clearFocus();
+            return;
+        }
+        try {
+            if (player.isPlaying()) {
+                player.pause();
+                setPlayPauseIcon(false);
+                visView.setPlaying(false);
+            } else {
+                player.start();
+                setPlayPauseIcon(true);
+                visView.setPlaying(true);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void releaseVisualizer() {
+        if (visualizer != null) {
+            try {
+                visualizer.setEnabled(false);
+            } catch (Exception ignored) {
+            }
+            try {
+                visualizer.release();
+            } catch (Exception ignored) {
+            }
+            visualizer = null;
+        }
+        visView.setLiveSpectrum(null, 0f, 0f, false);
+    }
+
+    private void releasePlayer() {
+        visView.setPlaying(false);
+        releaseVisualizer();
+        if (player != null) {
+            try {
+                player.reset();
+            } catch (Exception ignored) {
+            }
+            try {
+                player.release();
+            } catch (Exception ignored) {
+            }
+            player = null;
+        }
+        playerPrepared = false;
+    }
+
+    private void startVisualizer(MediaPlayer mp) {
+        if (!hasAudioPermission) return;
+        releaseVisualizer();
+        try {
+            int[] range = Visualizer.getCaptureSizeRange();
+            int desired = 1024;
+            int captureSize = desired;
+            if (range != null && range.length >= 2) {
+                if (captureSize > range[1]) captureSize = range[1];
+                if (captureSize < range[0]) captureSize = range[0];
+                captureSize = Math.max(range[0], Math.min(range[1], captureSize));
+            }
+            final int fftSize = captureSize;
+            final Visualizer v = new Visualizer(mp.getAudioSessionId());
+            v.setCaptureSize(captureSize);
+            v.setDataCaptureListener(new Visualizer.OnDataCaptureListener() {
+                @Override
+                public void onWaveFormDataCapture(Visualizer visualizer, byte[] waveform, int samplingRate) {
+                }
+
+                @Override
+                public void onFftDataCapture(Visualizer visualizer, byte[] fft, int samplingRate) {
+                    if (fft == null || fft.length < 4) return;
+                    int bins = fft.length / 2;
+                    float[] sp = new float[bins];
+                    float energy = 0f;
+                    for (int i = 0; i < bins; i++) {
+                        float re = fft[2 * i];
+                        float im = fft[2 * i + 1];
+                        float mag = (float) Math.sqrt(re * re + im * im) / 128f;
+                        if (mag > 1f) mag = 1f;
+                        float shaped = (float) Math.pow(mag, 0.62) * 1.6f;
+                        if (shaped > 1f) shaped = 1f;
+                        sp[i] = shaped;
+                        energy += mag;
+                    }
+                    float binWidth = samplingRate / (float) fftSize;
+                    int maxBin = Math.min(bins - 1, Math.max(2, (int) Math.floor(160f / binWidth)));
+                    float bs = 0f;
+                    int bc = 0;
+                    for (int b = 1; b <= maxBin; b++) {
+                        bs += sp[b];
+                        bc++;
+                    }
+                    float realBass = bc > 0 ? bs / bc : 0f;
+                    boolean valid = energy > 0.015f;
+                    visView.setLiveSpectrum(sp, binWidth, realBass, valid);
+                }
+            }, Visualizer.getMaxCaptureRate(), false, true);
+            v.setEnabled(true);
+            visualizer = v;
+        } catch (Throwable t) {
+            visualizer = null;
+        }
+    }
+
+    private static String formatTime(int seconds) {
+        if (seconds < 0) seconds = 0;
+        int m = seconds / 60;
+        int s = seconds % 60;
+        return m + ":" + (s < 10 ? "0" : "") + s;
+    }
+
+    private void updatePlaybackUI() {
+        if (player == null || !playerPrepared) return;
+        try {
+            int cur = player.getCurrentPosition();
+            timeLabel.setText(formatTime(cur / 1000));
+            updateLyricsDisplay(cur / 1000f);
+        } catch (Exception ignored) {
+        }
+    }
+
+    /* ===================== LYRICS ===================== */
+
+    private void clearLyrics() {
+        lyricToken++;
+        syncedLyrics.clear();
+        plainLyrics.clear();
+        lastLyricIdx = -2;
+        lyricPrev.setText("");
+        lyricNext.setText("");
+        lyricCurr.setText("");
+        lyricCurr.setVisibility(View.GONE);
+    }
+
+    private void setCurrLyric(String text) {
+        if (text == null) text = "";
+        lyricCurr.setText(text);
+        lyricCurr.setVisibility(text.length() == 0 ? View.GONE : View.VISIBLE);
+    }
+
+    private static List<LyricLine> parseLrc(String lrcText) {
+        List<LyricLine> out = new ArrayList<LyricLine>();
+        String[] lines = lrcText.split("\n");
+        for (int i = 0; i < lines.length; i++) {
+            String line = lines[i];
+            if (line == null) continue;
+            if (line.endsWith("\r")) line = line.substring(0, line.length() - 1);
+            Matcher m = LRC_TAG.matcher(line);
+            List<Float> times = new ArrayList<Float>();
+            while (m.find()) {
+                int min = Integer.parseInt(m.group(1));
+                int sec = Integer.parseInt(m.group(2));
+                String msStr = m.group(3);
+                int ms = 0;
+                if (msStr != null) {
+                    while (msStr.length() < 3) msStr = msStr + "0";
+                    if (msStr.length() > 3) msStr = msStr.substring(0, 3);
+                    ms = Integer.parseInt(msStr);
+                }
+                times.add(min * 60 + sec + ms / 1000f);
+            }
+            String text = LRC_TAG.matcher(line).replaceAll("").trim();
+            if (!times.isEmpty() && text.length() > 0) {
+                for (int t = 0; t < times.size(); t++) {
+                    LyricLine ll = new LyricLine();
+                    ll.time = times.get(t);
+                    ll.text = text;
+                    out.add(ll);
+                }
+            }
+        }
+        Collections.sort(out, new Comparator<LyricLine>() {
+            @Override
+            public int compare(LyricLine a, LyricLine b) {
+                return Float.compare(a.time, b.time);
+            }
+        });
+        return out;
+    }
+
+    private static String stripBrackets(String title) {
+        String s = BRACKETS.matcher(title).replaceAll("").trim();
+        return s.length() > 0 ? s : title;
+    }
+
+    private void fetchLyrics(final String title, final String artist, final int duration) {
+        final int token = lyricToken;
+        exec.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    String cleanTitle = stripBrackets(title);
+                    String cleanArtist = artist == null ? "" : artist.trim();
+                    String q = enc((cleanArtist + " " + cleanTitle).trim());
+                    HttpURLConnection c = openUrl("https://lrclib.net/api/search?q=" + q, 5000);
+                    JSONArray list;
+                    try {
+                        int code = c.getResponseCode();
+                        if (code != 200) throw new Exception("HTTP " + code);
+                        list = new JSONArray(readBody(c));
+                    } finally {
+                        c.disconnect();
+                    }
+
+                    JSONObject best = null;
+                    if (list.length() > 0) {
+                        for (int i = 0; i < list.length(); i++) {
+                            JSONObject item = list.optJSONObject(i);
+                            if (item == null) continue;
+                            String synced = item.optString("syncedLyrics", "");
+                            if (synced != null && synced.length() > 0) {
+                                int d = item.optInt("duration", 0);
+                                if (duration <= 0 || Math.abs(d - duration) < 10) {
+                                    best = item;
+                                    break;
+                                }
+                            }
+                        }
+                        if (best == null) {
+                            for (int i = 0; i < list.length(); i++) {
+                                JSONObject item = list.optJSONObject(i);
+                                if (item != null && item.optString("syncedLyrics", "").length() > 0) {
+                                    best = item;
+                                    break;
+                                }
+                            }
+                        }
+                        if (best == null) best = list.optJSONObject(0);
+                    }
+
+                    final List<LyricLine> parsed;
+                    final List<String> plain;
+                    if (best != null && best.optString("syncedLyrics", "").length() > 0) {
+                        parsed = parseLrc(best.optString("syncedLyrics", ""));
+                        plain = new ArrayList<String>();
+                    } else if (best != null && best.optString("plainLyrics", "").length() > 0) {
+                        parsed = new ArrayList<LyricLine>();
+                        plain = new ArrayList<String>();
+                        String[] lines = best.optString("plainLyrics", "").split("\n");
+                        for (int i = 0; i < lines.length; i++) {
+                            String t = lines[i].trim();
+                            if (t.length() > 0) plain.add(t);
+                        }
+                    } else {
+                        parsed = new ArrayList<LyricLine>();
+                        plain = new ArrayList<String>();
+                    }
+
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (token != lyricToken) return;
+                            syncedLyrics.clear();
+                            syncedLyrics.addAll(parsed);
+                            plainLyrics.clear();
+                            plainLyrics.addAll(plain);
+                            lastLyricIdx = -2;
+                            if (!syncedLyrics.isEmpty()) {
+                                setCurrLyric("");
+                                updateLyricsDisplay(player != null && playerPrepared
+                                        ? player.getCurrentPosition() / 1000f : 0f);
+                            } else if (!plainLyrics.isEmpty()) {
+                                setCurrLyric(plainLyrics.get(0));
+                                lyricNext.setText(plainLyrics.size() > 1 ? plainLyrics.get(1) : "");
+                            } else {
+                                setCurrLyric("");
+                            }
+                        }
+                    });
+                } catch (Throwable e) {
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (token == lyricToken) setCurrLyric("");
+                        }
+                    });
+                }
+            }
+        });
+    }
+
+    private void updateLyricsDisplay(float curTime) {
+        if (!syncedLyrics.isEmpty()) {
+            int idx = -1;
+            for (int i = 0; i < syncedLyrics.size(); i++) {
+                if (syncedLyrics.get(i).time <= curTime + 0.15f) idx = i;
+                else break;
+            }
+            if (idx != lastLyricIdx) {
+                lastLyricIdx = idx;
+                lyricPrev.setText(idx > 0 ? syncedLyrics.get(idx - 1).text : "");
+                setCurrLyric(idx >= 0 ? syncedLyrics.get(idx).text : "♪ ♪ ♪");
+                lyricNext.setText(idx + 1 < syncedLyrics.size() ? syncedLyrics.get(idx + 1).text : "");
+            }
+        } else if (!plainLyrics.isEmpty() && player != null && playerPrepared) {
+            int dur = 0;
+            try {
+                dur = player.getDuration();
+            } catch (Exception ignored) {
+            }
+            if (dur > 0) {
+                float ratio = clampF(curTime / (dur / 1000f), 0f, 0.999f);
+                int idx = (int) Math.floor(ratio * plainLyrics.size());
+                if (idx >= plainLyrics.size()) idx = plainLyrics.size() - 1;
+                if (idx != lastLyricIdx) {
+                    lastLyricIdx = idx;
+                    lyricPrev.setText(idx > 0 ? plainLyrics.get(idx - 1) : "");
+                    setCurrLyric(plainLyrics.get(idx));
+                    lyricNext.setText(idx + 1 < plainLyrics.size() ? plainLyrics.get(idx + 1) : "");
+                }
+            }
+        }
+    }
+
+    /* ===================== ADAPTER ===================== */
+
+    private class TrackAdapter extends BaseAdapter {
+        @Override
+        public int getCount() {
+            return tracks.size();
+        }
+
+        @Override
+        public Object getItem(int position) {
+            return tracks.get(position);
+        }
+
+        @Override
+        public long getItemId(int position) {
+            return position;
+        }
+
+        @Override
+        public View getView(final int position, View convertView, ViewGroup parent) {
+            final Track tr = tracks.get(position);
+
+            LinearLayout row = new LinearLayout(MainActivity.this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(10), dp(8), dp(10), dp(8));
+
+            GradientDrawable rbg = new GradientDrawable();
+            rbg.setCornerRadius(dp(13));
+            rbg.setColor(position == selectedTrackPos ? 0x26FFFFFF : 0x00000000);
+            row.setBackground(rbg);
+
+            ImageView art = new ImageView(MainActivity.this);
+            art.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            GradientDrawable abg = new GradientDrawable();
+            abg.setCornerRadius(dp(9));
+            abg.setColor(0x14FFFFFF);
+            abg.setStroke(Math.max(1, dp(1)), 0x1FFFFFFF);
+            art.setBackground(abg);
+            art.setClipToOutline(true);
+            LinearLayout.LayoutParams artLp = new LinearLayout.LayoutParams(dp(40), dp(40));
+            artLp.rightMargin = dp(10);
+            row.addView(art, artLp);
+            if (tr.artUrl != null && tr.artUrl.length() > 0) {
+                art.setTag(tr.artUrl);
+                loadArtwork(tr.artUrl, art);
+            }
+
+            LinearLayout meta = new LinearLayout(MainActivity.this);
+            meta.setOrientation(LinearLayout.VERTICAL);
+            row.addView(meta, new LinearLayout.LayoutParams(0, WRAP, 1f));
+
+            TextView title = new TextView(MainActivity.this);
+            title.setText(tr.title);
+            title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+            title.setTypeface(Typeface.DEFAULT_BOLD);
+            title.setTextColor(0xFFFFFFFF);
+            title.setSingleLine(true);
+            title.setEllipsize(TextUtils.TruncateAt.END);
+            meta.addView(title, new LinearLayout.LayoutParams(MATCH, WRAP));
+
+            TextView artist = new TextView(MainActivity.this);
+            artist.setText(tr.artist);
+            artist.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+            artist.setTextColor(0x9ED2E0F5);
+            artist.setSingleLine(true);
+            artist.setEllipsize(TextUtils.TruncateAt.END);
+            LinearLayout.LayoutParams aLp = new LinearLayout.LayoutParams(MATCH, WRAP);
+            aLp.topMargin = dp(2);
+            meta.addView(artist, aLp);
+
+            TextView dur = new TextView(MainActivity.this);
+            dur.setText(formatTime(tr.duration));
+            dur.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+            dur.setTextColor(0x80D2E0F5);
+            LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(WRAP, WRAP);
+            dLp.leftMargin = dp(10);
+            row.addView(dur, dLp);
+
+            row.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    selectedTrackPos = position;
+                    TrackAdapter.this.notifyDataSetChanged();
+                    showDrawer(false);
+                    playTrack(tr);
+                }
+            });
+            return row;
+        }
+    }
+
+    /* ===================== LIFECYCLE ===================== */
+
+    @Override
+    public void onBackPressed() {
+        if (settingsPanel != null && settingsPanel.getVisibility() == View.VISIBLE) {
+            closeSettings();
+            return;
+        }
+        if (resultsDrawer.getVisibility() == View.VISIBLE) {
+            showDrawer(false);
+            return;
+        }
+        super.onBackPressed();
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        if (ticker != null) ui.removeCallbacks(ticker);
+        if (installReceiver != null) {
+            try {
+                unregisterReceiver(installReceiver);
+            } catch (Exception ignored) {
+            }
+            installReceiver = null;
+        }
+        releasePlayer();
+        exec.shutdownNow();
+    }
+}
