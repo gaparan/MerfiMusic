@@ -7,6 +7,7 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
@@ -63,7 +64,10 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.regex.Matcher;
@@ -75,16 +79,18 @@ public class MainActivity extends Activity {
     private static final int WRAP = ViewGroup.LayoutParams.WRAP_CONTENT;
     private static final int PERM_AUDIO = 7;
 
-    private static final String[] FALLBACK_HOSTS = new String[]{
-            "https://discoveryprovider.audius.co",
-            "https://discoveryprovider2.audius.co",
-            "https://discoveryprovider3.audius.co",
-            "https://audius-discovery-1.cultur3stake.com",
-            "https://dn-usa.audius.metadata.fyi"
+    private static final String APP_NAME = "MerfiMusic";
+    private static final String AUDIUS_BASE = "https://api.audius.co";
+    private static final String WAVE_PREFS = "merfi_wave";
+    private static final String WAVE_KEY = "played_ids";
+    private static final String[] WAVE_TAGS = new String[]{
+            "tiktok viral", "phonk", "sped up", "slowed reverb",
+            "tiktok remix", "viral hits", "tiktok 2026"
     };
 
     private static final Pattern LRC_TAG = Pattern.compile("\\[(\\d{1,2}):(\\d{2})(?:\\.(\\d{1,3}))?\\]");
     private static final Pattern BRACKETS = Pattern.compile("[\\(\\[].*?[\\)\\]]");
+    private static final Pattern LYRICS_NOISE = Pattern.compile("(?i)\\b(sped\\s*up|slowed|reverb|remix|tiktok|official|audio|lyrics?|version|visualizer)\\b");
 
     private float density;
 
@@ -94,7 +100,6 @@ public class MainActivity extends Activity {
     private LinearLayout topBar;
     private FrameLayout.LayoutParams topBarLp;
     private EditText searchInput;
-    private TextView btnFs;
 
     private LinearLayout resultsDrawer;
     private FrameLayout.LayoutParams resultsDrawerLp;
@@ -132,21 +137,21 @@ public class MainActivity extends Activity {
     private boolean updating = false;
     private String pendingUpdateUrl = "";
     private String pendingUpdateVersion = "";
+    private String pendingUpdateFallbackUrl = "";
     private BroadcastReceiver installReceiver;
     private static final String UPDATE_ACTION_SUFFIX = ".UPDATE_INSTALL_STATUS";
 
     private TrackAdapter adapter;
     private final List<Track> tracks = new ArrayList<Track>();
-    private final List<String> hosts = new ArrayList<String>();
     private final HashMap<String, Bitmap> artCache = new HashMap<String, Bitmap>();
-    private String resultsHost = null;
     private int selectedTrackPos = -1;
-    private boolean fullscreen = false;
+    private int searchToken = 0;
+    private boolean waveMode = false;
+    private boolean waveLoading = false;
+    private final LinkedHashSet<String> wavePlayed = new LinkedHashSet<String>();
 
     private int playToken = 0;
     private Track playingTrack = null;
-    private List<String> playHosts = new ArrayList<String>();
-    private int playHostIndex = 0;
 
     private final ExecutorService exec = Executors.newCachedThreadPool();
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -171,6 +176,8 @@ public class MainActivity extends Activity {
         String title;
         String artist;
         String artUrl;
+        String streamUrl;
+        String source;
         int duration;
     }
 
@@ -191,9 +198,9 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         density = getResources().getDisplayMetrics().density;
-        for (int i = 0; i < FALLBACK_HOSTS.length; i++) {
-            hosts.add(FALLBACK_HOSTS[i]);
-        }
+        SharedPreferences wavePrefs = getSharedPreferences(WAVE_PREFS, MODE_PRIVATE);
+        Set<String> savedPlayed = wavePrefs.getStringSet(WAVE_KEY, null);
+        if (savedPlayed != null) wavePlayed.addAll(savedPlayed);
 
         buildUi();
         setContentView(root);
@@ -209,13 +216,6 @@ public class MainActivity extends Activity {
             }
         };
         ui.postDelayed(ticker, 100);
-
-        exec.execute(new Runnable() {
-            @Override
-            public void run() {
-                resolveAudiusHosts();
-            }
-        });
     }
 
     /* ===================== UI ===================== */
@@ -476,22 +476,6 @@ public class MainActivity extends Activity {
             @Override
             public void onClick(View v) {
                 toggleTrackList();
-            }
-        });
-
-        btnFs = new TextView(this);
-        btnFs.setText("⤢");
-        btnFs.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f);
-        btnFs.setTextColor(0xE6EBF4FF);
-        btnFs.setGravity(Gravity.CENTER);
-        btnFs.setBackground(glassCircle());
-        LinearLayout.LayoutParams fsLp = new LinearLayout.LayoutParams(dp(42), dp(42));
-        fsLp.leftMargin = dp(8);
-        topBar.addView(btnFs, fsLp);
-        btnFs.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                toggleFullscreen();
             }
         });
 
@@ -767,22 +751,33 @@ public class MainActivity extends Activity {
                 String remoteVersion = null;
                 String apkUrl = "";
                 String error = null;
-                try {
-                    HttpURLConnection c = openUrl("https://raw.githubusercontent.com/gaparan/MerfiMusic/main/version.json", 6000);
+                long stamp = System.currentTimeMillis();
+                String[] versionUrls = new String[] {
+                        "https://raw.githubusercontent.com/gaparan/MerfiMusic/main/version.json?t=" + stamp,
+                        "https://cdn.jsdelivr.net/gh/gaparan/MerfiMusic@main/version.json?t=" + stamp,
+                        "https://github.com/gaparan/MerfiMusic/raw/main/version.json?t=" + stamp
+                };
+                for (int i = 0; i < versionUrls.length; i++) {
+                    HttpURLConnection c = null;
                     try {
+                        c = openUrl(versionUrls[i], 6000);
+                        c.setInstanceFollowRedirects(true);
+                        c.setRequestProperty("Cache-Control", "no-cache");
+                        c.setRequestProperty("Pragma", "no-cache");
                         int code = c.getResponseCode();
                         if (code == 200) {
                             JSONObject j = new JSONObject(readBody(c));
                             remoteVersion = j.optString("versionName", j.optString("version", ""));
                             apkUrl = j.optString("apkUrl", "");
+                            if (remoteVersion.length() > 0) break;
                         } else {
                             error = "HTTP " + code;
                         }
+                    } catch (Throwable t) {
+                        error = t.getMessage();
                     } finally {
-                        c.disconnect();
+                        if (c != null) c.disconnect();
                     }
-                } catch (Throwable t) {
-                    error = t.getMessage();
                 }
 
                 if (remoteVersion == null || remoteVersion.length() == 0) {
@@ -1051,9 +1046,7 @@ public class MainActivity extends Activity {
         root.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
             @Override
             public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
-                int top = fullscreen ? 0 : insets.getSystemWindowInsetTop();
-                int bottom = fullscreen ? 0 : insets.getSystemWindowInsetBottom();
-                applySafeMargins(top, bottom);
+                applySafeMargins(0, 0);
                 return insets;
             }
         });
@@ -1077,10 +1070,8 @@ public class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 30) {
             w.setDecorFitsSystemWindows(false);
         }
-        fullscreen = false;
-        w.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
-        showSystemBars();
-        btnFs.setText("⤢");
+        w.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+        hideSystemBars();
         applySafeMargins(0, 0);
         root.requestApplyInsets();
     }
@@ -1104,51 +1095,10 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void showSystemBars() {
-        Window w = getWindow();
-        if (Build.VERSION.SDK_INT >= 30) {
-            WindowInsetsController c = w.getInsetsController();
-            if (c != null) {
-                c.show(WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars());
-            }
-        } else {
-            View decor = w.getDecorView();
-            decor.setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                    | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
-        }
-    }
-
-    private void applyNormalUi() {
-        showSystemBars();
-        root.requestApplyInsets();
-    }
-
-    private void toggleFullscreen() {
-        fullscreen = !fullscreen;
-        Window w = getWindow();
-        if (fullscreen) {
-            w.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
-            btnFs.setText("⤡");
-            hideSystemBars();
-            applySafeMargins(0, 0);
-        } else {
-            w.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
-            btnFs.setText("⤢");
-            applyNormalUi();
-            ui.postDelayed(new Runnable() {
-                @Override
-                public void run() {
-                    root.requestApplyInsets();
-                }
-            }, 200);
-        }
-    }
-
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (hasFocus && fullscreen) hideSystemBars();
+        if (hasFocus) hideSystemBars();
     }
 
     private void hideKeyboard() {
@@ -1189,7 +1139,7 @@ public class MainActivity extends Activity {
         c.setConnectTimeout(timeoutMs);
         c.setReadTimeout(timeoutMs + 3000);
         c.setRequestMethod("GET");
-        c.setRequestProperty("User-Agent", "GlassBassVisualizer/1.0");
+        c.setRequestProperty("User-Agent", "MerfiMusic/1.2");
         return c;
     }
 
@@ -1225,31 +1175,19 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void resolveAudiusHosts() {
-        try {
-            JSONObject json = getJson("https://api.audius.co");
-            JSONArray arr = json.optJSONArray("data");
-            if (arr != null && arr.length() > 0) {
-                List<String> resolved = new ArrayList<String>();
-                for (int i = 0; i < arr.length(); i++) {
-                    String h = arr.optString(i, "");
-                    if (h != null && h.length() > 0) resolved.add(h);
-                }
-                synchronized (hosts) {
-                    for (int i = resolved.size() - 1; i >= 0; i--) {
-                        String h = resolved.get(i);
-                        if (!hosts.contains(h)) hosts.add(0, h);
-                    }
-                }
-            }
-        } catch (Throwable ignored) {
-        }
-    }
-
     /* ===================== SEARCH ===================== */
 
     private void showDrawer(boolean open) {
         resultsDrawer.setVisibility(open ? View.VISIBLE : View.GONE);
+        if (!open) restoreTopBar();
+    }
+
+    private void restoreTopBar() {
+        if (topBar == null) return;
+        topBar.setVisibility(View.VISIBLE);
+        topBar.setAlpha(1f);
+        topBar.setTranslationY(0f);
+        if (topBarLp != null) topBar.setLayoutParams(topBarLp);
     }
 
     private void toggleTrackList() {
@@ -1263,7 +1201,7 @@ public class MainActivity extends Activity {
         if (tracks.isEmpty()) {
             String q = searchInput.getText().toString().trim();
             if (q.length() > 0) {
-                doSearch();
+                doSearch(false);
             } else {
                 showDrawer(true);
                 resultsLabel.setText("Выбор треков");
@@ -1277,6 +1215,10 @@ public class MainActivity extends Activity {
     }
 
     private void doSearch() {
+        doSearch(false);
+    }
+
+    private void doSearch(final boolean autoPlay) {
         final String q = searchInput.getText().toString().trim();
         if (q.length() == 0) return;
 
@@ -1291,90 +1233,232 @@ public class MainActivity extends Activity {
         resultsList.setVisibility(View.GONE);
         statusView.setVisibility(View.VISIBLE);
         statusView.setText("Ищем треки...");
+        final int req = ++searchToken;
+        waveMode = false;
+        waveLoading = false;
 
         exec.execute(new Runnable() {
             @Override
             public void run() {
-                List<String> hostList;
-                synchronized (hosts) {
-                    hostList = new ArrayList<String>(hosts);
+                List<Track> found = new ArrayList<Track>();
+                boolean ok = false;
+                try {
+                    found = searchAudius(q);
+                    ok = true;
+                } catch (Throwable ignored) {
                 }
-                JSONArray data = null;
-                String usedHost = null;
-                for (int hi = 0; hi < hostList.size(); hi++) {
-                    String host = hostList.get(hi);
-                    while (host.endsWith("/")) host = host.substring(0, host.length() - 1);
+                if (found.isEmpty()) {
                     try {
-                        String url = host + "/v1/tracks/search?query=" + enc(q)
-                                + "&app_name=GlassBassVisualizer";
-                        JSONObject json = getJson(url);
-                        JSONArray arr = json.optJSONArray("data");
-                        if (arr != null) {
-                            data = arr;
-                            usedHost = host;
-                            break;
-                        }
+                        found = searchDeezer(q);
+                        ok = true;
                     } catch (Throwable ignored) {
                     }
                 }
-                final JSONArray fdata = data;
-                final String fhost = usedHost;
-                runOnUiThread(new Runnable() {
+                final List<Track> result = found;
+                final boolean failed = !ok;
+                ui.post(new Runnable() {
                     @Override
                     public void run() {
-                        onSearchResult(q, fdata, fhost);
+                        if (req != searchToken) return;
+                        onSearchResult(q, result, failed, autoPlay);
                     }
                 });
             }
         });
     }
 
-    private void onSearchResult(String query, JSONArray data, String host) {
+    private List<Track> searchAudius(String query) throws Exception {
+        String url = AUDIUS_BASE + "/v1/tracks/search?query=" + enc(query)
+                + "&limit=40&app_name=" + APP_NAME;
+        JSONObject json = getJson(url);
+        JSONArray arr = json.optJSONArray("data");
+        List<Track> out = new ArrayList<Track>();
+        if (arr != null) {
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject tr = arr.optJSONObject(i);
+                if (tr == null) continue;
+                String id = tr.optString("id", "");
+                if (id.length() == 0) continue;
+                Track t = new Track();
+                t.id = id;
+                t.title = tr.optString("title", "Untitled");
+                t.duration = tr.optInt("duration", 0);
+                JSONObject user = tr.optJSONObject("user");
+                t.artist = user != null ? user.optString("name", "Unknown Artist") : "Unknown Artist";
+                JSONObject art = tr.optJSONObject("artwork");
+                t.artUrl = "";
+                if (art != null) {
+                    String a = art.optString("150x150", "");
+                    if (a.length() == 0) a = art.optString("480x480", "");
+                    t.artUrl = a;
+                }
+                t.source = "audius";
+                t.streamUrl = AUDIUS_BASE + "/v1/tracks/" + enc(id)
+                        + "/stream?app_name=" + APP_NAME;
+                out.add(t);
+            }
+        }
+        return out;
+    }
+
+    private List<Track> searchDeezer(String query) throws Exception {
+        String url = "https://api.deezer.com/search?q=" + enc(query) + "&limit=40";
+        JSONObject json = getJson(url);
+        JSONArray arr = json.optJSONArray("data");
+        List<Track> out = new ArrayList<Track>();
+        if (arr != null) {
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject tr = arr.optJSONObject(i);
+                if (tr == null) continue;
+                String preview = tr.optString("preview", "");
+                if (preview.length() == 0) continue;
+                Track t = new Track();
+                t.id = "dz:" + tr.optString("id", "");
+                t.title = tr.optString("title", "Untitled");
+                JSONObject artist = tr.optJSONObject("artist");
+                t.artist = artist != null ? artist.optString("name", "Unknown Artist") : "Unknown Artist";
+                t.duration = 30;
+                JSONObject album = tr.optJSONObject("album");
+                t.artUrl = album != null ? album.optString("cover_medium", "") : "";
+                t.source = "deezer";
+                t.streamUrl = preview;
+                out.add(t);
+            }
+        }
+        return out;
+    }
+
+    private void onSearchResult(String query, List<Track> result, boolean failed, boolean autoPlay) {
         tracks.clear();
         selectedTrackPos = -1;
-        resultsHost = host;
-
-        if (data == null) {
+        tracks.addAll(result);
+        adapter.notifyDataSetChanged();
+        if (failed) {
             resultsLabel.setText("Ошибка");
             resultsList.setVisibility(View.GONE);
             statusView.setVisibility(View.VISIBLE);
-            statusView.setText("Не удалось подключиться. Проверьте интернет или VPN.");
-            adapter.notifyDataSetChanged();
+            statusView.setText("Не удалось выполнить поиск. Проверьте интернет.");
             return;
         }
-
-        for (int i = 0; i < data.length(); i++) {
-            JSONObject tr = data.optJSONObject(i);
-            if (tr == null) continue;
-            Track t = new Track();
-            t.id = tr.optString("id", "");
-            t.title = tr.optString("title", "Untitled");
-            t.duration = tr.optInt("duration", 0);
-            JSONObject user = tr.optJSONObject("user");
-            t.artist = user != null ? user.optString("name", "Unknown Artist") : "Unknown Artist";
-            JSONObject art = tr.optJSONObject("artwork");
-            if (art != null) {
-                String a = art.optString("150x150", "");
-                if (a.length() == 0) a = art.optString("480x480", "");
-                t.artUrl = a;
-            } else {
-                t.artUrl = "";
-            }
-            if (t.id.length() > 0) tracks.add(t);
-        }
-
         resultsLabel.setText("Найдено: " + query);
-        adapter.notifyDataSetChanged();
-
         if (tracks.isEmpty()) {
             resultsList.setVisibility(View.GONE);
             statusView.setVisibility(View.VISIBLE);
-            statusView.setText("Ничего не найдено. Попробуйте другой запрос.");
+            statusView.setText("Треки не найдены. Попробуйте другой запрос.");
         } else {
             statusView.setVisibility(View.GONE);
             resultsList.setVisibility(View.VISIBLE);
             updateListHeight(tracks.size());
+            if (autoPlay) {
+                selectedTrackPos = 0;
+                showDrawer(false);
+                playTrack(tracks.get(0));
+            }
         }
+    }
+
+    private void startWave() {
+        if (waveLoading) return;
+        hideKeyboard();
+        searchInput.clearFocus();
+        closeSettings();
+        showDrawer(false);
+        waveMode = true;
+        waveLoading = true;
+        final int req = ++searchToken;
+        final HashSet<String> played = new HashSet<String>(wavePlayed);
+        exec.execute(new Runnable() {
+            @Override
+            public void run() {
+                List<String> tags = new ArrayList<String>();
+                for (int i = 0; i < WAVE_TAGS.length; i++) tags.add(WAVE_TAGS[i]);
+                Collections.shuffle(tags);
+                List<Track> found = new ArrayList<Track>();
+                HashSet<String> ids = new HashSet<String>();
+                boolean reset = false;
+                for (int attempt = 0; attempt < tags.size() && found.isEmpty(); attempt++) {
+                    List<Track> got = waveTracksForTag(tags.get(attempt));
+                    for (int i = 0; i < got.size(); i++) {
+                        Track tr = got.get(i);
+                        if (tr.id == null || tr.id.length() == 0 || ids.contains(tr.id)) continue;
+                        if (!played.contains(tr.id)) {
+                            ids.add(tr.id);
+                            found.add(tr);
+                        }
+                    }
+                }
+                if (found.isEmpty()) {
+                    reset = true;
+                    for (int attempt = 0; attempt < Math.min(3, tags.size()) && found.isEmpty(); attempt++) {
+                        List<Track> got = waveTracksForTag(tags.get(attempt));
+                        for (int i = 0; i < got.size(); i++) {
+                            Track tr = got.get(i);
+                            if (tr.id == null || tr.id.length() == 0 || ids.contains(tr.id)) continue;
+                            ids.add(tr.id);
+                            found.add(tr);
+                        }
+                    }
+                }
+                Collections.shuffle(found);
+                final List<Track> result = found;
+                final boolean wasReset = reset;
+                ui.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (req != searchToken) return;
+                        waveLoading = false;
+                        if (result.isEmpty()) {
+                            waveMode = false;
+                            showDrawer(true);
+                            resultsLabel.setText("Моя волна");
+                            resultsList.setVisibility(View.GONE);
+                            statusView.setVisibility(View.VISIBLE);
+                            statusView.setText("Не удалось запустить волну. Проверьте интернет.");
+                            return;
+                        }
+                        if (wasReset) {
+                            wavePlayed.clear();
+                            persistWavePlayed();
+                        }
+                        tracks.clear();
+                        tracks.addAll(result);
+                        selectedTrackPos = 0;
+                        adapter.notifyDataSetChanged();
+                        resultsLabel.setText("Моя волна (TikTok)");
+                        showDrawer(false);
+                        playTrack(tracks.get(0));
+                    }
+                });
+            }
+        });
+    }
+
+    private List<Track> waveTracksForTag(String tag) {
+        try {
+            List<Track> got = searchAudius(tag);
+            if (!got.isEmpty()) return got;
+        } catch (Throwable ignored) {
+        }
+        try {
+            return searchDeezer(tag);
+        } catch (Throwable ignored) {
+        }
+        return new ArrayList<Track>();
+    }
+
+    private void persistWavePlayed() {
+        getSharedPreferences(WAVE_PREFS, MODE_PRIVATE).edit()
+                .putStringSet(WAVE_KEY, new HashSet<String>(wavePlayed)).apply();
+    }
+
+    private void markWavePlayed(Track tr) {
+        if (!waveMode || tr == null || tr.id == null || tr.id.length() == 0) return;
+        wavePlayed.add(tr.id);
+        while (wavePlayed.size() > 500) {
+            String first = wavePlayed.iterator().next();
+            wavePlayed.remove(first);
+        }
+        persistWavePlayed();
     }
 
     private void updateListHeight(int count) {
@@ -1435,27 +1519,6 @@ public class MainActivity extends Activity {
 
     /* ===================== PLAYER ===================== */
 
-    private static String cleanHost(String host) {
-        if (host == null) return "";
-        String h = host.trim();
-        while (h.endsWith("/")) h = h.substring(0, h.length() - 1);
-        return h;
-    }
-
-    private List<String> collectPlayHosts() {
-        List<String> out = new ArrayList<String>();
-        if (resultsHost != null && resultsHost.length() > 0) {
-            out.add(cleanHost(resultsHost));
-        }
-        synchronized (hosts) {
-            for (int i = 0; i < hosts.size(); i++) {
-                String h = cleanHost(hosts.get(i));
-                if (h.length() > 0 && !out.contains(h)) out.add(h);
-            }
-        }
-        return out;
-    }
-
     private String resolveRedirect(String urlStr) {
         String current = urlStr;
         for (int hop = 0; hop < 6; hop++) {
@@ -1488,71 +1551,44 @@ public class MainActivity extends Activity {
     }
 
     private void playTrack(final Track tr) {
+        if (tr == null || tr.streamUrl == null || tr.streamUrl.length() == 0) return;
         currentTitle = tr.title;
         currentArtist = tr.artist;
         currentDuration = tr.duration;
         playingTrack = tr;
 
         final int token = ++playToken;
+        restoreTopBar();
         nowTitle.setText(tr.artist + " — " + tr.title);
         timeLabel.setText("0:00");
+        markWavePlayed(tr);
 
         clearLyrics();
         lyricCurr.setVisibility(View.VISIBLE);
         lyricCurr.setText("Поиск текста песни...");
         fetchLyrics(tr.title, tr.artist, tr.duration);
 
-        playHosts = collectPlayHosts();
-        playHostIndex = 0;
-
         releasePlayer();
         setPlayPauseIcon(false);
-        resolveAndPlay(token, tr, 0);
-    }
 
-    private void resolveAndPlay(final int token, final Track tr, final int startIdx) {
-        if (startIdx >= playHosts.size()) {
-            if (token == playToken) {
-                nowTitle.setText("Ошибка воспроизведения трека");
-            }
-            return;
-        }
+        final String stream = tr.streamUrl;
         exec.execute(new Runnable() {
             @Override
             public void run() {
-                for (int i = startIdx; i < playHosts.size(); i++) {
-                    if (token != playToken) return;
-                    String base = playHosts.get(i);
-                    String stream = base + "/v1/tracks/" + enc(tr.id)
-                            + "/stream?app_name=GlassBassVisualizer";
-                    final String candidate = resolveRedirect(stream);
-                    if (candidate != null) {
-                        final int idx = i;
-                        ui.post(new Runnable() {
-                            @Override
-                            public void run() {
-                                if (token == playToken) {
-                                    playHostIndex = idx;
-                                    startPlayer(candidate, token, tr, idx);
-                                }
-                            }
-                        });
-                        return;
-                    }
-                }
+                String candidate = resolveRedirect(stream);
+                if (candidate == null) candidate = stream;
+                final String chosen = candidate;
                 ui.post(new Runnable() {
                     @Override
                     public void run() {
-                        if (token == playToken) {
-                            nowTitle.setText("Ошибка воспроизведения трека");
-                        }
+                        if (token == playToken) startPlayer(chosen, token, tr);
                     }
                 });
             }
         });
     }
 
-    private void startPlayer(String streamUrl, final int token, final Track tr, final int hostIdx) {
+    private void startPlayer(final String streamUrl, final int token, final Track tr) {
         releasePlayer();
         visView.setPlaying(false);
         try {
@@ -1576,9 +1612,18 @@ public class MainActivity extends Activity {
             mp.setOnCompletionListener(new MediaPlayer.OnCompletionListener() {
                 @Override
                 public void onCompletion(MediaPlayer m) {
-                    if (player != m) return;
+                    if (token != playToken || player != m) return;
+                    playerPrepared = false;
                     setPlayPauseIcon(false);
                     visView.setPlaying(false);
+                    if (tracks.size() > 1 || waveMode) {
+                        ui.postDelayed(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (token == playToken) skipTrack(1);
+                            }
+                        }, 120);
+                    }
                 }
             });
             mp.setOnErrorListener(new MediaPlayer.OnErrorListener() {
@@ -1588,7 +1633,15 @@ public class MainActivity extends Activity {
                         playerPrepared = false;
                         setPlayPauseIcon(false);
                         visView.setPlaying(false);
-                        resolveAndPlay(token, tr, hostIdx + 1);
+                        nowTitle.setText("Ошибка воспроизведения трека");
+                        if (tracks.size() > 1 || waveMode) {
+                            ui.postDelayed(new Runnable() {
+                                @Override
+                                public void run() {
+                                    if (token == playToken) skipTrack(1);
+                                }
+                            }, 350);
+                        }
                     }
                     return true;
                 }
@@ -1596,7 +1649,9 @@ public class MainActivity extends Activity {
             mp.setDataSource(streamUrl);
             mp.prepareAsync();
         } catch (Throwable e) {
-            resolveAndPlay(token, tr, hostIdx + 1);
+            nowTitle.setText("Ошибка воспроизведения трека");
+            setPlayPauseIcon(false);
+            visView.setPlaying(false);
         }
     }
 
@@ -1607,7 +1662,10 @@ public class MainActivity extends Activity {
     }
 
     private void skipTrack(int direction) {
-        if (tracks.isEmpty()) return;
+        if (tracks.isEmpty()) {
+            if (direction > 0 && waveMode) startWave();
+            return;
+        }
         int size = tracks.size();
         int idx = -1;
         if (playingTrack != null) {
@@ -1620,9 +1678,14 @@ public class MainActivity extends Activity {
             }
         }
         if (idx < 0) idx = selectedTrackPos;
-        if (idx < 0 || idx >= size) return;
+        if (idx < 0 || idx >= size) idx = 0;
         idx = (idx + direction) % size;
         if (idx < 0) idx += size;
+        if (waveMode && direction > 0 && idx == 0) {
+            selectedTrackPos = 0;
+            startWave();
+            return;
+        }
         selectedTrackPos = idx;
         if (adapter != null) adapter.notifyDataSetChanged();
         showDrawer(false);
@@ -1634,6 +1697,20 @@ public class MainActivity extends Activity {
         if (player == null || !playerPrepared) {
             hideKeyboard();
             searchInput.clearFocus();
+            closeSettings();
+            if (!tracks.isEmpty()) {
+                int idx = selectedTrackPos;
+                if (idx < 0 || idx >= tracks.size()) idx = 0;
+                selectedTrackPos = idx;
+                if (adapter != null) adapter.notifyDataSetChanged();
+                playTrack(tracks.get(idx));
+            } else if (waveMode) {
+                startWave();
+            } else if (searchInput.getText().toString().trim().length() > 0) {
+                doSearch(true);
+            } else {
+                startWave();
+            }
             return;
         }
         try {
@@ -1815,7 +1892,8 @@ public class MainActivity extends Activity {
     }
 
     private static String stripBrackets(String title) {
-        String s = BRACKETS.matcher(title).replaceAll("").trim();
+        String s = LYRICS_NOISE.matcher(BRACKETS.matcher(title).replaceAll("")).replaceAll(" ");
+        s = s.replaceAll("\\s+", " ").trim();
         return s.length() > 0 ? s : title;
     }
 

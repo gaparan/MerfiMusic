@@ -2,5 +2,6 @@
 <resources>
     <style name="Theme.App" parent="android:Theme.Material">
         <item name="android:colorPrimary">@color/primary</item>
+        <item name="android:windowFullscreen">true</item>
     </style>
 </resources>
