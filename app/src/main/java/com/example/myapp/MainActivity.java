@@ -84,8 +84,10 @@ public class MainActivity extends Activity {
     private static final String WAVE_PREFS = "merfi_wave";
     private static final String WAVE_KEY = "played_ids";
     private static final String[] WAVE_TAGS = new String[]{
-            "tiktok viral", "phonk", "sped up", "slowed reverb",
-            "tiktok remix", "viral hits", "tiktok 2026"
+            "Scally Milano", "MORGENSHTERN", "ICEGERGERT", "3GOTH",
+            "ЦУЕФА", "LoTOR", "Соня Белькевич", "5sta Family",
+            "Катрин Штоль", "Ханна Club", "Анюта", "Миша Каштан",
+            "Nicebeatzprod", "PUTRI ADILIANI", "русский тикток", "тренды тиктока"
     };
 
     private static final Pattern LRC_TAG = Pattern.compile("\\[(\\d{1,2}):(\\d{2})(?:\\.(\\d{1,3}))?\\]");
@@ -263,7 +265,8 @@ public class MainActivity extends Activity {
 
     private GradientDrawable navButtonBg(boolean primary) {
         GradientDrawable d = new GradientDrawable();
-        d.setShape(GradientDrawable.OVAL);
+        d.setShape(GradientDrawable.RECTANGLE);
+        d.setCornerRadius(dp(12));
         d.setColor(primary ? 0x4DFFFFFF : 0x26FFFFFF);
         d.setStroke(Math.max(1, dp(1)), primary ? 0x66FFFFFF : 0x3DFFFFFF);
         return d;
@@ -353,11 +356,7 @@ public class MainActivity extends Activity {
 
     private void positionNavControls() {
         if (root == null || navControls == null || navControlsLp == null) return;
-        int h = root.getHeight();
-        if (h <= 0) return;
-        int nh = navControls.getHeight();
-        if (nh <= 0) nh = dp(42);
-        int top = Math.max(dp(64), Math.round(h * 0.45f - nh * 0.5f));
+        int top = dp(62);
         if (navControlsLp.topMargin == top && navControls.getTranslationY() == 0f) return;
         navControlsLp.topMargin = top;
         navControls.setLayoutParams(navControlsLp);
@@ -563,7 +562,7 @@ public class MainActivity extends Activity {
         resultsDrawerLp.gravity = Gravity.TOP;
         resultsDrawerLp.leftMargin = dp(12);
         resultsDrawerLp.rightMargin = dp(12);
-        resultsDrawerLp.topMargin = dp(62);
+        resultsDrawerLp.topMargin = dp(112);
         root.addView(resultsDrawer, resultsDrawerLp);
 
         adapter = new TrackAdapter();
@@ -1139,7 +1138,7 @@ public class MainActivity extends Activity {
         c.setConnectTimeout(timeoutMs);
         c.setReadTimeout(timeoutMs + 3000);
         c.setRequestMethod("GET");
-        c.setRequestProperty("User-Agent", "MerfiMusic/1.2");
+        c.setRequestProperty("User-Agent", "MerfiMusic/1.3");
         return c;
     }
 
@@ -1376,14 +1375,16 @@ public class MainActivity extends Activity {
                 List<Track> found = new ArrayList<Track>();
                 HashSet<String> ids = new HashSet<String>();
                 boolean reset = false;
-                for (int attempt = 0; attempt < tags.size() && found.isEmpty(); attempt++) {
+                for (int attempt = 0; attempt < tags.size() && found.size() < 12; attempt++) {
                     List<Track> got = waveTracksForTag(tags.get(attempt));
-                    for (int i = 0; i < got.size(); i++) {
+                    int addedThisTag = 0;
+                    for (int i = 0; i < got.size() && addedThisTag < 4 && found.size() < 12; i++) {
                         Track tr = got.get(i);
                         if (tr.id == null || tr.id.length() == 0 || ids.contains(tr.id)) continue;
                         if (!played.contains(tr.id)) {
                             ids.add(tr.id);
                             found.add(tr);
+                            addedThisTag++;
                         }
                     }
                 }
@@ -1435,12 +1436,21 @@ public class MainActivity extends Activity {
 
     private List<Track> waveTracksForTag(String tag) {
         try {
-            List<Track> got = searchAudius(tag);
+            List<Track> got = searchDeezer(tag);
             if (!got.isEmpty()) return got;
         } catch (Throwable ignored) {
         }
         try {
-            return searchDeezer(tag);
+            List<Track> got = searchAudius(tag);
+            List<Track> clean = new ArrayList<Track>();
+            for (int i = 0; i < got.size(); i++) {
+                Track tr = got.get(i);
+                String check = (tr.title + " " + tr.artist).toLowerCase();
+                if (check.contains("нейросет") || check.contains("suno") || check.contains("udio")
+                        || check.contains(" ai ") || check.startsWith("ai ") || check.endsWith(" ai")) continue;
+                clean.add(tr);
+            }
+            return clean;
         } catch (Throwable ignored) {
         }
         return new ArrayList<Track>();
