@@ -28,6 +28,7 @@ import android.os.Looper;
 import android.provider.Settings;
 import android.text.InputType;
 import android.text.TextUtils;
+import android.util.LruCache;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.KeyEvent;
@@ -63,10 +64,10 @@ import java.net.URLEncoder;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -93,6 +94,7 @@ public class MainActivity extends Activity {
     private static final Pattern LRC_TAG = Pattern.compile("\\[(\\d{1,2}):(\\d{2})(?:\\.(\\d{1,3}))?\\]");
     private static final Pattern BRACKETS = Pattern.compile("[\\(\\[].*?[\\)\\]]");
     private static final Pattern LYRICS_NOISE = Pattern.compile("(?i)\\b(sped\\s*up|slowed|reverb|remix|tiktok|official|audio|lyrics?|version|visualizer)\\b");
+    private static final Pattern AI_TRACK = Pattern.compile("(?i)(нейросет|(^|[^a-z0-9])(suno|udio|ai)([^a-z0-9]|$))");
 
     private float density;
 
@@ -145,7 +147,12 @@ public class MainActivity extends Activity {
 
     private TrackAdapter adapter;
     private final List<Track> tracks = new ArrayList<Track>();
-    private final HashMap<String, Bitmap> artCache = new HashMap<String, Bitmap>();
+    private final LruCache<String, Bitmap> artCache = new LruCache<String, Bitmap>(8 * 1024 * 1024) {
+        @Override
+        protected int sizeOf(String key, Bitmap value) {
+            return value.getByteCount();
+        }
+    };
     private int selectedTrackPos = -1;
     private int searchToken = 0;
     private boolean waveMode = false;
@@ -157,9 +164,11 @@ public class MainActivity extends Activity {
 
     private final ExecutorService exec = Executors.newCachedThreadPool();
     private final Handler ui = new Handler(Looper.getMainLooper());
+    private volatile boolean destroyed = false;
 
     private MediaPlayer player;
     private boolean playerPrepared = false;
+    private boolean playerPreparing = false;
     private Visualizer visualizer;
     private boolean hasAudioPermission = false;
 
@@ -167,9 +176,6 @@ public class MainActivity extends Activity {
     private final List<LyricLine> syncedLyrics = new ArrayList<LyricLine>();
     private final List<String> plainLyrics = new ArrayList<String>();
     private int lastLyricIdx = -2;
-    private String currentTitle = "";
-    private String currentArtist = "";
-    private int currentDuration = 0;
 
     private Runnable ticker;
 
@@ -858,6 +864,10 @@ public class MainActivity extends Activity {
         if (updating) return;
         final String url = pendingUpdateUrl;
         if (url == null || url.length() == 0) return;
+        if (!url.startsWith("https://")) {
+            settingsStatus.setText("Некорректная ссылка обновления");
+            return;
+        }
 
         if (Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls()) {
             settingsStatus.setText("Разрешите установку приложений для этого приложения, затем нажмите «Обновить» ещё раз");
@@ -906,7 +916,7 @@ public class MainActivity extends Activity {
                             runOnUiThread(new Runnable() {
                                 @Override
                                 public void run() {
-                                    if (!updating) return;
+                                    if (destroyed || !updating) return;
                                     settingsStatus.setText(pct >= 0
                                             ? "Загрузка обновления... " + pct + "%"
                                             : "Загрузка обновления... " + (fd / 1024) + " КБ");
@@ -922,6 +932,7 @@ public class MainActivity extends Activity {
                     runOnUiThread(new Runnable() {
                         @Override
                         public void run() {
+                            if (destroyed) return;
                             settingsStatus.setText("Установка обновления...");
                             installApk(apkFile);
                         }
@@ -942,6 +953,7 @@ public class MainActivity extends Activity {
                     runOnUiThread(new Runnable() {
                         @Override
                         public void run() {
+                            if (destroyed) return;
                             updating = false;
                             btnInstallUpdate.setEnabled(true);
                             btnCheckUpdate.setEnabled(true);
@@ -961,21 +973,27 @@ public class MainActivity extends Activity {
     }
 
     private void installApk(final File apkFile) {
+        PackageInstaller.Session session = null;
+        FileInputStream in = null;
+        OutputStream out = null;
+        boolean committed = false;
         try {
             final PackageInstaller installer = getPackageManager().getPackageInstaller();
             PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(
                     PackageInstaller.SessionParams.MODE_FULL_INSTALL);
             params.setSize(apkFile.length());
             final int sessionId = installer.createSession(params);
-            PackageInstaller.Session session = installer.openSession(sessionId);
-            FileInputStream in = new FileInputStream(apkFile);
-            OutputStream out = session.openWrite("base.apk", 0, apkFile.length());
+            session = installer.openSession(sessionId);
+            in = new FileInputStream(apkFile);
+            out = session.openWrite("base.apk", 0, apkFile.length());
             byte[] buf = new byte[16384];
             int n;
             while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
             session.fsync(out);
             out.close();
+            out = null;
             in.close();
+            in = null;
 
             final String action = getPackageName() + UPDATE_ACTION_SUFFIX;
             if (installReceiver != null) {
@@ -1030,12 +1048,39 @@ public class MainActivity extends Activity {
                     new Intent(action).setPackage(getPackageName()),
                     PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_MUTABLE);
             session.commit(pending.getIntentSender());
+            committed = true;
             session.close();
+            session = null;
         } catch (Throwable t) {
             updating = false;
             btnCheckUpdate.setEnabled(true);
             btnInstallUpdate.setEnabled(true);
             settingsStatus.setText("Ошибка установки обновления");
+        } finally {
+            if (out != null) {
+                try {
+                    out.close();
+                } catch (Exception ignored) {
+                }
+            }
+            if (in != null) {
+                try {
+                    in.close();
+                } catch (Exception ignored) {
+                }
+            }
+            if (session != null) {
+                if (!committed) {
+                    try {
+                        session.abandon();
+                    } catch (Exception ignored) {
+                    }
+                }
+                try {
+                    session.close();
+                } catch (Exception ignored) {
+                }
+            }
         }
     }
 
@@ -1054,7 +1099,7 @@ public class MainActivity extends Activity {
     private void applySafeMargins(int top, int bottom) {
         topBarLp.topMargin = dp(12) + top;
         topBar.setLayoutParams(topBarLp);
-        resultsDrawerLp.topMargin = dp(62) + top;
+        resultsDrawerLp.topMargin = dp(112) + top;
         resultsDrawer.setLayoutParams(resultsDrawerLp);
         lyricsStageLp.bottomMargin = dp(74) + bottom;
         lyricsStage.setLayoutParams(lyricsStageLp);
@@ -1146,13 +1191,16 @@ public class MainActivity extends Activity {
         StringBuilder sb = new StringBuilder();
         InputStream in = c.getInputStream();
         BufferedReader br = new BufferedReader(new InputStreamReader(in, "UTF-8"));
-        char[] buf = new char[8192];
-        int n;
-        while ((n = br.read(buf)) > 0) {
-            sb.append(buf, 0, n);
+        try {
+            char[] buf = new char[8192];
+            int n;
+            while ((n = br.read(buf)) > 0) {
+                sb.append(buf, 0, n);
+            }
+            return sb.toString();
+        } finally {
+            br.close();
         }
-        br.close();
-        return sb.toString();
     }
 
     private JSONObject getJson(String urlStr) throws Exception {
@@ -1434,23 +1482,29 @@ public class MainActivity extends Activity {
         });
     }
 
+    private static boolean isLikelyAiTrack(Track tr) {
+        String check = ((tr.title == null ? "" : tr.title) + " "
+                + (tr.artist == null ? "" : tr.artist)).toLowerCase(Locale.ROOT);
+        return AI_TRACK.matcher(check).find();
+    }
+
+    private static List<Track> filterNonAi(List<Track> got) {
+        List<Track> clean = new ArrayList<Track>();
+        for (int i = 0; i < got.size(); i++) {
+            Track tr = got.get(i);
+            if (!isLikelyAiTrack(tr)) clean.add(tr);
+        }
+        return clean;
+    }
+
     private List<Track> waveTracksForTag(String tag) {
         try {
-            List<Track> got = searchDeezer(tag);
+            List<Track> got = filterNonAi(searchDeezer(tag));
             if (!got.isEmpty()) return got;
         } catch (Throwable ignored) {
         }
         try {
-            List<Track> got = searchAudius(tag);
-            List<Track> clean = new ArrayList<Track>();
-            for (int i = 0; i < got.size(); i++) {
-                Track tr = got.get(i);
-                String check = (tr.title + " " + tr.artist).toLowerCase();
-                if (check.contains("нейросет") || check.contains("suno") || check.contains("udio")
-                        || check.contains(" ai ") || check.startsWith("ai ") || check.endsWith(" ai")) continue;
-                clean.add(tr);
-            }
-            return clean;
+            return filterNonAi(searchAudius(tag));
         } catch (Throwable ignored) {
         }
         return new ArrayList<Track>();
@@ -1562,9 +1616,6 @@ public class MainActivity extends Activity {
 
     private void playTrack(final Track tr) {
         if (tr == null || tr.streamUrl == null || tr.streamUrl.length() == 0) return;
-        currentTitle = tr.title;
-        currentArtist = tr.artist;
-        currentDuration = tr.duration;
         playingTrack = tr;
 
         final int token = ++playToken;
@@ -1604,11 +1655,13 @@ public class MainActivity extends Activity {
         try {
             final MediaPlayer mp = new MediaPlayer();
             player = mp;
+            playerPreparing = true;
             mp.setAudioStreamType(AudioManager.STREAM_MUSIC);
             mp.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
                 @Override
                 public void onPrepared(MediaPlayer m) {
                     if (token != playToken || player != m) return;
+                    playerPreparing = false;
                     playerPrepared = true;
                     startVisualizer(m);
                     try {
@@ -1640,6 +1693,7 @@ public class MainActivity extends Activity {
                 @Override
                 public boolean onError(MediaPlayer m, int what, int extra) {
                     if (token == playToken && player == m) {
+                        playerPreparing = false;
                         playerPrepared = false;
                         setPlayPauseIcon(false);
                         visView.setPlaying(false);
@@ -1659,9 +1713,9 @@ public class MainActivity extends Activity {
             mp.setDataSource(streamUrl);
             mp.prepareAsync();
         } catch (Throwable e) {
+            releasePlayer();
             nowTitle.setText("Ошибка воспроизведения трека");
             setPlayPauseIcon(false);
-            visView.setPlaying(false);
         }
     }
 
@@ -1704,6 +1758,7 @@ public class MainActivity extends Activity {
     }
 
     private void togglePlay() {
+        if (playerPreparing) return;
         if (player == null || !playerPrepared) {
             hideKeyboard();
             searchInput.clearFocus();
@@ -1753,6 +1808,7 @@ public class MainActivity extends Activity {
     }
 
     private void releasePlayer() {
+        playerPreparing = false;
         visView.setPlaying(false);
         releaseVisualizer();
         if (player != null) {
@@ -2145,8 +2201,13 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        destroyed = true;
+        playToken++;
+        searchToken++;
+        lyricToken++;
+        updateToken++;
+        ui.removeCallbacksAndMessages(null);
         super.onDestroy();
-        if (ticker != null) ui.removeCallbacks(ticker);
         if (installReceiver != null) {
             try {
                 unregisterReceiver(installReceiver);
